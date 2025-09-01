@@ -1,0 +1,23 @@
+{
+  "name": "map-os-bridge",
+  "displayName": "Map OS Bridge",
+  "description": "Send commands from VS Code to Map OS (local WebSocket)",
+  "version": "0.0.1",
+  "publisher": "map-os",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onCommand:mapos.pinToMap"],
+  "main": "extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "mapos.pinToMap",
+        "title": "Map OS: Pin Current File to Map"
+      }
+    ]
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
+

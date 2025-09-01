@@ -1,0 +1,634 @@
+# map_os_bevy
+
+A minimal Bevy scaffold to serve as the foundation for the infinite map core (chunking, streaming, CA rules).
+
+## Prerequisites (Windows)
+- Install Rust toolchain (includes `cargo`): https://www.rust-lang.org/tools/install
+- Install Visual Studio Build Tools (MSVC toolchain) with:
+  - "Desktop development with C++" workload
+  - Windows 10/11 SDK
+  - Download: https://visualstudio.microsoft.com/visual-cpp-build-tools/
+
+After installation, open a new terminal so the PATH updates.
+
+## Run
+```
+cd map_os_bevy
+cargo run
+```
+A window titled `map_os_bevy` should open, and the console will log a frame counter every ~60 frames.
+
+## Next Steps
+- Add a `MapOsPlugin` with systems: `update_visible_chunks`, `stream_in_out`, `apply_rules_step`, `palette_render`.
+- Introduce components: `ChunkId`, `ChunkGrid`, `WorldPos`, `LodLevel`, `DirtyFlag`.
+- Schedule CA updates on a fixed timestep, streaming on variable timestep.
+
+## Logging
+For more verbose logs from placeholder systems, run with:
+```
+RUST_LOG=info cargo run   # PowerShell: $env:RUST_LOG='info'; cargo run
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Map OS Roadmap
+
+This living roadmap captures priorities, milestones, and a task backlog for Map OS. Iterate on it as we build; use it to create issues/tasks and track scope changes.
+
+## Near-Term (1–2 Weeks)
+- Core Rules: Port full Python hex state machine patterns and CA variants into dedicated systems; keep immutables enforced.
+- Determinism: Per-chunk seeded RNG; pause/step/time-scale controls for reproducible runs.
+- Borders: Add per-chunk halo/ghost rows to eliminate cross-query neighbor reads and reduce allocations.
+- Debug HUD: Show hex/frame counters, chunk coords, FPS/TPS, visible chunk count.
+- Visual Aids: Chunk boundary grid, origin marker, toggle overlays; palette editor UI with live reload.
+
+## Rendering & UX
+- Camera/Zoom: Smooth pan/zoom, world-to-screen readout, snap-to-chunk.
+- Tile Picking: Click-to-inspect cell/chunk; paint tools for seeding patterns.
+- Palettes: Multiple palettes with interpolation; rule-based palette mapping for cell states.
+- Layers: Optional vector overlay for annotations (paths, POIs).
+
+## Performance
+- CPU Path: Parallelize evolution per chunk; bitset/bitpack live state; fixed buffers to avoid copies.
+- GPU Path: Prototype compute-shader CA via wgpu; writeback to textures; benchmark CPU vs GPU crossover.
+- Memory: LRU chunk cache sizing; pooled buffers; avoid per-frame allocations.
+- Profiling: Bevy diagnostics, Tracy, and criterion benches for CA, rendering, streaming.
+
+## Streaming & Persistence
+- Save/Load: Versioned chunk format (bincode + zstd), async IO, world metadata (seed, rules).
+- Cohort Eviction: Background save on eviction; prefetch along camera velocity.
+- Snapshots: Periodic world checkpoints; crash-safe resume.
+- Map Seeds: Deterministic world generation keyed by global seed + chunk id.
+
+## Testing & CI
+- Unit Tests: Neighbor stitching, halo correctness, immut enforcement, rule transitions.
+- Property Tests: CA invariants (e.g., empty stays empty, immutables persist).
+- Benches: Per-chunk step time across sizes/LODs; streaming scenarios; palette-render cost.
+- CI: GitHub Actions (fmt, clippy, test, benches smoke), release artifacts.
+
+## Extensibility
+- Rule Plugins: Trait-based rules with config (RON/TOML) to compose state machines and CA steps.
+- Scripting: Optional Rhai/Lua for custom paint/evolution hooks (sandboxed).
+- WASM Target: Bevy web build; UI for controls/palette; save to IndexedDB.
+- Interop: Export/import snapshots; simple Python bridge for offline analysis.
+
+## Milestones
+- Milestone 1
+  - Deterministic CA with halos and immutable mask
+  - Minimal HUD (counters, FPS/TPS, chunk stats)
+  - Basic save/load for visible chunks
+- Milestone 2
+  - Parallel CA (CPU) + palette editor
+  - LRU streaming, prefetch/evict policies
+  - Tests/CI: unit, property, benches
+- Milestone 3
+  - GPU CA prototype + WASM demo
+  - Docs and examples (rulesets, palettes, seeds)
+
+## Task Backlog (Working List)
+- [ ] Add halo rows around chunks and rework neighbor reads to use halos.
+- [ ] Deterministic per-chunk RNG and global seed; add time controls (pause/step/scale).
+- [ ] HUD with hex counter, frame count, FPS/TPS, visible chunk count.
+- [ ] Chunk boundary overlay, origin marker, toggleable grid.
+- [ ] Palette editor UI + hot-reload; bind palette indices to semantic states.
+- [ ] Parallelize CA per chunk (thread pool) and measure scaling.
+- [ ] Implement LRU cache for chunk entities + async save on eviction.
+- [ ] Add snapshotting and resume; define on-disk format (bincode+zstd).
+- [ ] Add tests for border stitching and immut enforcement; property tests for invariants.
+- [ ] Benchmarks for CA step, palette rendering, and streaming path.
+- [ ] Prototype compute-shader CA; compare CPU vs GPU and add a toggle.
+- [ ] WASM build (web demo) with basic controls and persistence to IndexedDB.
+
+## Contributing & Updating
+- Keep this file focused on intent and outcomes; link detailed specs in `/docs/` when they grow large.
+- When adding tasks, prefer small, verifiable items; group into milestones as needed.
+- Record decisions/assumptions inline to reduce churn and keep the plan executable.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[package]
+name = "map_os_bevy"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Bevy game engine for rendering, input, ECS, and scheduling
+bevy = { version = "0.14" }
+rand = "0.8"
+rand_chacha = "0.3"
+bevy-inspector-egui = { version = "0.22", default-features = false, features = ["bevy_egui"] }
+serde = { version = "1.0", features = ["derive"] }
+ron = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+rand_chacha = "0.3"
+bevy-inspector-egui = "0.24"
+
+[profile.dev]
+# Faster dev builds while keeping some optimization
+opt-level = 1
+
+[profile.release]
+# Reasonable release settings
+lto = "thin"
+codegen-units = 1
+opt-level = "z"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+use bevy::prelude::*;
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+
+mod map_os_plugin;
+use map_os_plugin::MapOsPlugin;
+
+fn main() {
+    App::new()
+        .add_plugins(
+            DefaultPlugins.set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "map_os_bevy".into(),
+                    resolution: (1280., 720.).into(),
+                    ..default()
+                }),
+                ..default()
+            }),
+        )
+        .add_plugins(FrameTimeDiagnosticsPlugin)
+        .add_plugins(MapOsPlugin)
+        .add_systems(Startup, setup)
+        .add_systems(Update, (frame_tick, camera_movement)) // Add camera_movement system
+        .run();
+}
+
+#[derive(Resource, Default)]
+struct FrameCounter(u64);
+
+fn setup(mut commands: Commands) {
+    // Basic 2D camera
+    commands.spawn(Camera2dBundle::default());
+
+    // Placeholder resource to demonstrate schedules
+    commands.insert_resource(FrameCounter::default());
+
+    info!("Bevy app booted; ready for chunk systems.");
+    info!("Use arrow keys to move the camera.");
+}
+
+fn frame_tick(mut counter: ResMut<FrameCounter>) {
+    counter.0 += 1;
+    if counter.0 % 60 == 0 {
+        info!("Frames: {}", counter.0);
+    }
+}
+
+fn camera_movement(
+    time: Res<Time>,
+    keyboard_input: Res<ButtonInput<KeyCode>>,
+    mut query: Query<&mut Transform, With<Camera>>,
+) {
+    if let Some(mut transform) = query.iter_mut().next() {
+        let mut direction = Vec3::ZERO;
+        let speed = 500.0;
+
+        if keyboard_input.pressed(KeyCode::ArrowLeft) {
+            direction.x -= 1.0;
+        }
+        if keyboard_input.pressed(KeyCode::ArrowRight) {
+            direction.x += 1.0;
+        }
+        if keyboard_input.pressed(KeyCode::ArrowUp) {
+            direction.y += 1.0;
+        }
+        if keyboard_input.pressed(KeyCode::ArrowDown) {
+            direction.y -= 1.0;
+        }
+
+        if direction.length_squared() > 0.0 {
+            direction = direction.normalize();
+            transform.translation += direction * speed * time.delta_seconds();
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+use bevy::prelude::*;
+use bevy::reflect::Reflect;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::texture::ImageSampler;
+use bevy::utils::ParallelIterator;
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+
+const CHUNK_SIZE: u32 = 128;
+
+// === Components ===
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Component)]
+pub struct ChunkId {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct WorldPos(pub IVec2);
+
+#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct LodLevel(pub u8);
+
+#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct DirtyFlag(pub bool);
+
+#[derive(Component, Debug, Clone, Reflect)]
+#[reflect(Component)]
+pub struct ChunkGrid {
+    pub size: UVec2,
+    pub cells: Vec<u8>,
+    pub buffer: Vec<u8>,
+    pub immut: Vec<u8>,
+    pub halo_top: Vec<u8>,
+    pub halo_bottom: Vec<u8>,
+    pub halo_left: Vec<u8>,
+    pub halo_right: Vec<u8>,
+    pub halo_tl: u8,
+    pub halo_tr: u8,
+    pub halo_bl: u8,
+    pub halo_br: u8,
+}
+
+// === Resources ===
+
+#[derive(Resource, Default)]
+pub struct ChunkCache(pub HashMap<ChunkId, Entity>);
+
+#[derive(Resource)]
+pub struct CameraBounds {
+    pub center: Vec2,
+    pub radius: f32,
+}
+
+impl Default for CameraBounds {
+    fn default() -> Self {
+        Self { center: Vec2::ZERO, radius: 1_000.0 }
+    }
+}
+
+#[derive(Resource)]
+pub struct RulesConfig {
+    pub fixed_tps: f32,
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self { fixed_tps: 30.0 }
+    }
+}
+
+#[derive(Resource)]
+pub struct ColorPalette(pub Vec<Color>);
+
+impl Default for ColorPalette {
+    fn default() -> Self {
+        Self(vec![
+            Color::BLACK,
+            Color::srgb(0.1, 0.1, 0.8),
+            Color::srgb(0.9, 0.1, 0.1),
+            Color::srgb(0.1, 0.8, 0.1),
+            Color::srgb(0.9, 0.9, 0.1),
+            Color::WHITE,
+            Color::srgb(0.1, 0.9, 0.9),
+            Color::srgb(0.98, 0.55, 0.1),
+            Color::srgb(0.8, 0.1, 0.8),
+        ])
+    }
+}
+
+#[derive(Resource)]
+pub struct WorldSeed(pub u64);
+
+#[derive(Resource, Default, Reflect)]
+#[reflect(Resource)]
+pub struct MapState {
+    pub hex_counter: u16,
+    pub frame_count: u64,
+    pub paused: bool,
+    pub step: bool,
+}
+
+#[derive(Resource, Default, Reflect)]
+#[reflect(Resource)]
+pub struct DebugVisuals {
+    pub show_chunk_grid: bool,
+    pub show_origin_marker: bool,
+}
+
+// === System Sets ===
+
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub enum SimulationSet {
+    Logic,
+}
+
+// === Settings Persistence ===
+#[derive(Resource, Clone)]
+struct SettingsFilePath(pub PathBuf);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Settings {
+    world_seed: u64,
+    show_chunk_grid: bool,
+    show_origin_marker: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { world_seed: 0, show_chunk_grid: true, show_origin_marker: true }
+    }
+}
+
+// === Plugin ===
+
+pub struct MapOsPlugin;
+
+impl Plugin for MapOsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ChunkCache>()
+            .init_resource::<CameraBounds>()
+            .init_resource::<ColorPalette>()
+            .init_resource::<DebugVisuals>()
+            .insert_resource(RulesConfig::default())
+            .insert_resource(MapState::default())
+            .insert_resource(WorldSeed(0))
+            .insert_resource(SettingsFilePath(PathBuf::from("settings.ron")))
+            .register_type::<ChunkId>()
+            .register_type::<WorldPos>()
+            .register_type::<LodLevel>()
+            .register_type::<DirtyFlag>()
+            .register_type::<ChunkGrid>()
+            .register_type::<MapState>()
+            .register_type::<DebugVisuals>()
+            .add_plugins(WorldInspectorPlugin::new())
+            .add_systems(Startup, (load_settings, setup_chunks, setup_hud))
+            .add_systems(Update, (
+                update_hud,
+                update_camera_bounds,
+                update_visible_chunks,
+                stream_in_out,
+                palette_render,
+                lod_downsample,
+                handle_time_controls,
+                save_settings_on_exit,
+                handle_visuals_toggle,
+                draw_debug_visuals,
+            ))
+            .configure_set(
+                FixedUpdate,
+                SimulationSet::Logic.run_if(|state: Res<MapState>| !state.paused || state.step),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    hex_state_machine,
+                    fill_halos,
+                    apply_rules_step,
+                    reset_step_flag,
+                )
+                .in_set(SimulationSet::Logic),
+            );
+    }
+}
+
+// === Systems ===
+
+fn setup_chunks(mut commands: Commands) {
+    commands.init_resource::<ColorPalette>();
+    info!("MapOsPlugin setup complete; CA rules enabled.");
+}
+
+// ... (HUD systems are the same)
+
+fn handle_time_controls(mut state: ResMut<MapState>, keyboard_input: Res<ButtonInput<KeyCode>>) {
+    if keyboard_input.just_pressed(KeyCode::KeyP) {
+        state.paused = !state.paused;
+    }
+    if keyboard_input.just_pressed(KeyCode::KeyS) {
+        state.step = true;
+    }
+}
+
+fn handle_visuals_toggle(mut visuals: ResMut<DebugVisuals>, keyboard_input: Res<ButtonInput<KeyCode>>) {
+    if keyboard_input.just_pressed(KeyCode::KeyG) {
+        visuals.show_chunk_grid = !visuals.show_chunk_grid;
+    }
+    if keyboard_input.just_pressed(KeyCode::KeyO) {
+        visuals.show_origin_marker = !visuals.show_origin_marker;
+    }
+}
+
+fn draw_debug_visuals(
+    visuals: Res<DebugVisuals>,
+    cache: Res<ChunkCache>,
+    query: Query<&WorldPos, With<ChunkId>>,
+    mut gizmos: Gizmos,
+) {
+    if visuals.show_origin_marker {
+        gizmos.circle_2d(Vec2::ZERO, 10.0, Color::YELLOW);
+        gizmos.line_2d(Vec2::new(-20.0, 0.0), Vec2::new(20.0, 0.0), Color::YELLOW);
+        gizmos.line_2d(Vec2::new(0.0, -20.0), Vec2::new(0.0, 20.0), Color::YELLOW);
+    }
+
+    if visuals.show_chunk_grid {
+        for &entity in cache.0.values() {
+            if let Ok(pos) = query.get(entity) {
+                let half_size = CHUNK_SIZE as f32 / 2.0;
+                let center = pos.0.as_vec2() + half_size;
+                gizmos.rect_2d(center, 0.0, Vec2::splat(CHUNK_SIZE as f32), Color::rgba(0.5, 0.5, 1.0, 0.5));
+            }
+        }
+    }
+}
+
+// === Parallel CA step (uses halos; safe to run in parallel across chunks) ===
+
+fn apply_rules_step(mut rw: Query<(&mut ChunkGrid, &mut DirtyFlag)>) {
+    rw.par_iter_mut().for_each(|(mut grid, mut dirty)| {
+        let w = grid.size.x as i32;
+        let h = grid.size.y as i32;
+        if grid.buffer.len() != grid.cells.len() {
+            grid.buffer.resize(grid.cells.len(), 0);
+        }
+
+        for y in 0..h {
+            for x in 0..w {
+                let mut neighbors = 0u8;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x + dx;
+                        let ny = y + dy;
+                        if nx >= 0 && nx < w && ny >= 0 && ny < h {
+                            let idx = (ny as u32 * grid.size.x + nx as u32) as usize;
+                            if grid.cells[idx] > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == -1 && ny == -1 {
+                            if grid.halo_tl > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == w && ny == -1 {
+                            if grid.halo_tr > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == -1 && ny == h {
+                            if grid.halo_bl > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == w && ny == h {
+                            if grid.halo_br > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if ny == -1 && nx >= 0 && nx < w {
+                            if grid.halo_top[nx as usize] > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if ny == h && nx >= 0 && nx < w {
+                            if grid.halo_bottom[nx as usize] > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == -1 && ny >= 0 && ny < h {
+                            if grid.halo_left[ny as usize] > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        } else if nx == w && ny >= 0 && ny < h {
+                            if grid.halo_right[ny as usize] > 0 {
+                                neighbors = neighbors.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+
+                let idx = (y as u32 * grid.size.x + x as u32) as usize;
+                let alive = grid.cells[idx] > 0;
+                let mut next_val = if alive {
+                    if neighbors == 2 || neighbors == 3 {
+                        grid.cells[idx]
+                    } else {
+                        0
+                    }
+                } else if neighbors == 3 {
+                    1
+                } else {
+                    0
+                };
+                if grid.immut[idx] != 0 {
+                    next_val = grid.immut[idx];
+                }
+                grid.buffer[idx] = next_val;
+            }
+        }
+
+        std::mem::swap(&mut grid.cells, &mut grid.buffer);
+        dirty.0 = true;
+    });
+}
+
+// === Settings load/save ===
+
+fn load_settings(
+    path: Res<SettingsFilePath>,
+    mut seed: ResMut<WorldSeed>,
+    mut visuals: ResMut<DebugVisuals>,
+) {
+    let settings = match fs::read_to_string(&path.0) {
+        Ok(s) => ron::from_str::<Settings>(&s).unwrap_or_default(),
+        Err(_) => Settings::default(),
+    };
+    seed.0 = settings.world_seed;
+    visuals.show_chunk_grid = settings.show_chunk_grid;
+    visuals.show_origin_marker = settings.show_origin_marker;
+    if let Ok(serialized) = ron::to_string(&settings) {
+        let _ = fs::write(&path.0, serialized);
+    }
+}
+
+fn save_settings_on_exit(
+    mut exit_events: EventReader<AppExit>,
+    path: Res<SettingsFilePath>,
+    seed: Res<WorldSeed>,
+    visuals: Res<DebugVisuals>,
+) {
+    if exit_events.iter().next().is_some() {
+        let settings = Settings {
+            world_seed: seed.0,
+            show_chunk_grid: visuals.show_chunk_grid,
+            show_origin_marker: visuals.show_origin_marker,
+        };
+        if let Ok(serialized) = ron::to_string(&settings) {
+            let _ = fs::write(&path.0, serialized);
+        }
+    }
+}
+

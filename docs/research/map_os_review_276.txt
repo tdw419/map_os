@@ -1,0 +1,46 @@
+Map OS — Review 276
+====================
+
+Executive Summary
+-----------------
+- The Bevy (Rust) engine now supports an infinite, chunked CA with halos, deterministic seeding, a live HUD, palette editor (F2), save/load, hot‑reload of settings/palette/commands, a WebSocket bridge, and a VS Code extension.
+- Parallel CA updates are localized via halos enabling clean `par_iter` across chunks.
+- File hot‑reload and WS commands (`create_marker`, `move_marker`, `delete_marker`) enable live control from editors and scripts.
+- Milestone 1 is functionally complete; Milestone 2 is underway (palette editor done; streaming policies + tests next).
+
+Key Achievements
+----------------
+- Halos + Parallel CA: 1‑cell ghost borders per chunk; CA reads local + halo data only, enabling safe parallel iteration.
+- Determinism: Global `WorldSeed` and per‑chunk seeded RNG.
+- Debuggability: HUD (FPS/TPS/counters), grid + origin overlays, bevy‑inspector‑egui.
+- Live Editing: Palette editor (import/export RON), hot‑reload of `settings.ron` + `palette.ron`.
+- Persistence: Save/load snapshots (bincode + zstd); keyboard triggers.
+- External Bridge: File‑based `commands.jsonl` and a WebSocket server for real‑time commands; minimal VS Code extension (“Pin to Map”).
+
+Current Focus (Milestone 2)
+---------------------------
+- Streaming policies: LRU + prefetch, async save on eviction.
+- Tests: Halo correctness, immut enforcement, CA invariants (unit/property).
+- Bridge ergonomics: Return IDs on create; richer commands (program/file tiles, region jumps).
+
+Issue Seeds (ready to create)
+-----------------------------
+1. feat(stream): LRU visible ring + prefetch policy (async save on eviction)
+2. test(core): Halo correctness; immut enforcement; CA invariants (property tests)
+3. feat(bridge): Return IDs on `create_marker`; add `move_marker`/`delete_marker` to extension
+4. feat(tiles): Program/file tiles (launch/open, icons, persistence)
+5. perf(render): Palette → texture path profiling; dirty region updates
+6. docs: Split research/design docs; keep lineage and point designs to stable specs
+
+Notes on Documentation Lineage
+------------------------------
+- This review consolidates the content from `docs/research/276_map_os12345.txt` (which mixed roadmap issues, architecture review, and a long “program tiles” blueprint). The blueprint has been extracted into a dedicated design doc (see `../design/program_tiles.md`).
+- Keep the original research note for historical context; use this document for the polished, actionable summary.
+
+Links
+-----
+- Bevy app README: `map_os_bevy/README.md`
+- Roadmap: `ROADMAP.md`
+- VS Code extension: `tools/vscode-map-os-bridge/`
+- Program tiles design: `../design/program_tiles.md`
+
